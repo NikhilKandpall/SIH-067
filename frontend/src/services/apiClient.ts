@@ -7,6 +7,7 @@ import {
   Observation,
   Profile,
   Track,
+  ComparisonResult,
   VariableKey
 } from '../types/contracts';
 
@@ -85,6 +86,25 @@ export class ApiClient {
   static async getTrack(id: string): Promise<Track> {
     const res = await fetch(`${API_BASE}/tracks/${encodeURIComponent(id)}`);
     if (!res.ok) throw new Error(`Failed to load track for ${id} (${res.status})`);
+    const json = await res.json();
+    return json.data;
+  }
+
+  static async getComparison(params: {
+    profileId: string;
+    variable?: VariableKey;
+    datasetId?: string;
+  }): Promise<ComparisonResult> {
+    const query = new URLSearchParams({
+      profileId: params.profileId,
+      ...(params.variable ? { variable: params.variable } : {}),
+      ...(params.datasetId ? { datasetId: params.datasetId } : {})
+    });
+    const res = await fetch(`${API_BASE}/comparison?${query.toString()}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Failed to compute comparison' }));
+      throw new Error(err.error || `Failed comparison query (${res.status})`);
+    }
     const json = await res.json();
     return json.data;
   }

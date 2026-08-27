@@ -17,6 +17,45 @@
  */
 
 import * as THREE from 'three';
+import { ScientificSlice, Observation, Track } from '../types/contracts';
+
+// ─── Scientific Colormaps ───────────────────────────────────────────────────
+export function getColormapRGB(
+  val: number,
+  minVal: number,
+  maxVal: number,
+  palette: string = 'Thermal',
+  reverse: boolean = false
+): [number, number, number] {
+  let t = Math.max(0, Math.min(1, (val - minVal) / (maxVal - minVal || 1)));
+  if (reverse) t = 1 - t;
+
+  if (palette === 'Viridis') {
+    // Purple -> Teal -> Green -> Yellow
+    const r = Math.sin(t * Math.PI * 0.8 - 0.5) * 0.5 + 0.4;
+    const g = t * 0.9 + 0.1;
+    const b = Math.cos(t * Math.PI * 0.7) * 0.6 + 0.3;
+    return [Math.max(0, Math.min(1, r)), Math.max(0, Math.min(1, g)), Math.max(0, Math.min(1, b))];
+  } else if (palette === 'Coolwarm') {
+    // Soft Blue -> Off-White -> Soft Red
+    const r = t < 0.5 ? t * 1.6 : 0.8 + (t - 0.5) * 0.4;
+    const g = t < 0.5 ? t * 1.6 : 0.8 - (t - 0.5) * 1.4;
+    const b = t < 0.5 ? 0.9 - t * 0.2 : (1 - t) * 1.4;
+    return [Math.max(0, Math.min(1, r)), Math.max(0, Math.min(1, g)), Math.max(0, Math.min(1, b))];
+  } else if (palette === 'Spectral') {
+    // Blue -> Cyan -> Yellow -> Orange -> Red
+    const r = t < 0.33 ? 0 : t < 0.66 ? (t - 0.33) * 3 : 1;
+    const g = t < 0.33 ? t * 3 : t < 0.66 ? 1 : (1 - t) * 3;
+    const b = t < 0.33 ? 1 : t < 0.66 ? (0.66 - t) * 3 : 0;
+    return [Math.max(0, Math.min(1, r)), Math.max(0, Math.min(1, g)), Math.max(0, Math.min(1, b))];
+  } else {
+    // Thermal (default): Deep Navy -> Cobalt -> Teal -> Gold -> Orange-Red
+    const r = t < 0.35 ? t * 0.5 : t < 0.7 ? (t - 0.35) * 2.2 : 0.8 + (t - 0.7) * 0.67;
+    const g = t < 0.2 ? t * 2.0 : t < 0.6 ? 0.4 + (t - 0.2) * 1.25 : (1 - t) * 2.2;
+    const b = t < 0.3 ? 0.4 + t * 2.0 : t < 0.6 ? 1.0 - (t - 0.3) * 2.5 : 0.1;
+    return [Math.max(0, Math.min(1, r)), Math.max(0, Math.min(1, g)), Math.max(0, Math.min(1, b))];
+  }
+}
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const ATMOSPHERE_COLOR = 0x38bdf8;
@@ -103,6 +142,25 @@ export class OceanViewerEngine {
   private panOffset = new THREE.Vector3(0, 0, 0);
   private target = new THREE.Vector3(0, 0, 0);
 
+  // Particle Velocity Field System (Phase 6)
+  private particlePoints: THREE.Points | null = null;
+  private particleCount = 2000;
+  private particleSpeed = 1.0;
+  private particleLifetimes: Float32Array | null = null;
+  private particleMaxLifetimes: Float32Array | null = null;
+  private uSliceData: (number | null)[][] | null = null;
+  private vSliceData: (number | null)[][] | null = null;
+  private particleVisible = true;
+
+  // In-Situ Observation Markers & Drift Track Trajectories (Phase 7)
+  private argoGroup: THREE.Group;
+  private trackGroup: THREE.Group;
+  private argoFloatsVisible = true;
+
+  // Bathymetry + Underwater Depth Experience (Phase 9)
+  private bathymetryGroup: THREE.Group;
+  private DEPTH_EXAGGERATION = 5.0;
+
   // State tracking
   private _disposed = false;
   private resizeObserver: ResizeObserver | null = null;
@@ -150,14 +208,23 @@ export class OceanViewerEngine {
     // ── Scene Objects ──
     this.landGroup = new THREE.Group();
     this.gridLines = new THREE.Group();
+    this.argoGroup = new THREE.Group();
+    this.trackGroup = new THREE.Group();
+    this.bathymetryGroup = new THREE.Group();
+    this.bathymetryGroup.visible = false;
     this.scene.add(this.landGroup);
     this.scene.add(this.gridLines);
+    this.scene.add(this.argoGroup);
+    this.scene.add(this.trackGroup);
+    this.scene.add(this.bathymetryGroup);
 
     this.buildOceanSurface();
     this.buildLandMasses();
     this.buildAtmosphere();
     this.buildLatLonGrid();
     this.buildStarfield();
+    this.buildParticleSystem();
+    this.buildBathymetryMesh();
 
     // ── Initial Camera ──
     this.flyTo('INDIAN_OCEAN_OVERVIEW', false);
@@ -459,6 +526,9 @@ export class OceanViewerEngine {
       pos.needsUpdate = true;
     }
 
+    // Animate GPU ocean current velocity particles (Phase 6)
+    this.animateParticles(0.016);
+
     // Update camera from spherical coords
     const sinPhi = Math.sin(this.spherical.phi);
     const cosPhi = Math.cos(this.spherical.phi);
@@ -530,12 +600,488 @@ export class OceanViewerEngine {
     this.gridLines.visible = visible;
   }
 
+  // ─── Public API: Scientific Field Data Update (Phase 5) ─────────────────────
+  public updateDataSlice(
+    slice: ScientificSlice | null,
+    palette: string = 'Thermal',
+    reverse: boolean = false
+  ) {
+    if (!this.oceanMesh || !slice) return;
+
+    const geometry = this.oceanMesh.geometry;
+    const positions = geometry.attributes.position;
+    const colorAttr = geometry.attributes.color as THREE.BufferAttribute;
+    const colors = colorAttr.array as Float32Array;
+
+    const minObs = slice.minObserved ?? 4.0;
+    const maxObs = slice.maxObserved ?? 32.0;
+
+    // Shift 3D mesh elevation according to vertical depth level
+    const targetY = -Math.min(15.0, (slice.depthMeters / 2000) * 12.0);
+    this.oceanMesh.position.y = targetY;
+
+    for (let i = 0; i < positions.count; i++) {
+      const x = positions.getX(i);
+      const z = positions.getZ(i);
+
+      // Map x/z coordinates to geographic lat/lon
+      const lon = 45.0 + ((x + 27.5) / 55.0) * 55.0;
+      const lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
+
+      if (isLandPoint(lat, lon)) {
+        colors[i * 3] = 0.08;
+        colors[i * 3 + 1] = 0.16;
+        colors[i * 3 + 2] = 0.1;
+      } else {
+        // Find row & col in 2D slice values matrix
+        const row = Math.min(
+          slice.resolution.rows - 1,
+          Math.max(0, Math.round(((25.0 - lat) / 40.0) * (slice.resolution.rows - 1)))
+        );
+        const col = Math.min(
+          slice.resolution.cols - 1,
+          Math.max(0, Math.round(((lon - 45.0) / 55.0) * (slice.resolution.cols - 1)))
+        );
+
+        let val: number | null = null;
+        if (slice.values && slice.values[row] && slice.values[row][col] !== undefined) {
+          val = slice.values[row][col];
+        }
+
+        if (val !== null && !isNaN(val)) {
+          const [r, g, b] = getColormapRGB(val, minObs, maxObs, palette, reverse);
+          colors[i * 3] = r;
+          colors[i * 3 + 1] = g;
+          colors[i * 3 + 2] = b;
+        } else {
+          // Masked / missing
+          colors[i * 3] = 0.02;
+          colors[i * 3 + 1] = 0.04;
+          colors[i * 3 + 2] = 0.08;
+        }
+      }
+    }
+
+    colorAttr.needsUpdate = true;
+  }
+
+  // ─── Public API: Particle Velocity Field System (Phase 6) ───────────────────
+  public buildParticleSystem(count = 2000) {
+    this.particleCount = count;
+    if (this.particlePoints) {
+      this.scene.remove(this.particlePoints);
+      this.particlePoints.geometry.dispose();
+      (this.particlePoints.material as THREE.Material).dispose();
+      this.particlePoints = null;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    this.particleLifetimes = new Float32Array(count);
+    this.particleMaxLifetimes = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      this.respawnParticle(i, positions, colors);
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const material = new THREE.PointsMaterial({
+      size: 0.35,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.85,
+      sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
+    });
+
+    this.particlePoints = new THREE.Points(geometry, material);
+    this.particlePoints.visible = this.particleVisible;
+    this.scene.add(this.particlePoints);
+  }
+
+  private respawnParticle(
+    i: number,
+    positions: Float32Array,
+    colors: Float32Array
+  ) {
+    let x = (Math.random() - 0.5) * 50;
+    let z = (Math.random() - 0.5) * 36;
+    let lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
+    let lon = 45.0 + ((x + 27.5) / 55.0) * 55.0;
+
+    let attempts = 0;
+    while (isLandPoint(lat, lon) && attempts < 10) {
+      x = (Math.random() - 0.5) * 50;
+      z = (Math.random() - 0.5) * 36;
+      lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
+      lon = 45.0 + ((x + 27.5) / 55.0) * 55.0;
+      attempts++;
+    }
+
+    positions[i * 3] = x;
+    positions[i * 3 + 1] = 0.25 + Math.random() * 0.1;
+    positions[i * 3 + 2] = z;
+
+    // Bright cyan/sky-blue velocity vector particle
+    colors[i * 3] = 0.2 + Math.random() * 0.2;
+    colors[i * 3 + 1] = 0.7 + Math.random() * 0.3;
+    colors[i * 3 + 2] = 0.95;
+
+    if (this.particleLifetimes) this.particleLifetimes[i] = 0;
+    if (this.particleMaxLifetimes) this.particleMaxLifetimes[i] = 3.0 + Math.random() * 4.0;
+  }
+
+  public updateVelocityField(uSlice: ScientificSlice | null, vSlice: ScientificSlice | null) {
+    this.uSliceData = uSlice?.values ?? null;
+    this.vSliceData = vSlice?.values ?? null;
+  }
+
+  public setParticlesVisible(visible: boolean) {
+    this.particleVisible = visible;
+    if (this.particlePoints) this.particlePoints.visible = visible;
+  }
+
+  public setParticleSpeed(speed: number) {
+    this.particleSpeed = speed;
+  }
+
+  private animateParticles(delta: number) {
+    if (!this.particlePoints || !this.particleVisible) return;
+
+    const posAttr = this.particlePoints.geometry.attributes.position as THREE.BufferAttribute;
+    const colorAttr = this.particlePoints.geometry.attributes.color as THREE.BufferAttribute;
+    const positions = posAttr.array as Float32Array;
+    const colors = colorAttr.array as Float32Array;
+
+    const rows = this.uSliceData?.length || 26;
+    const cols = this.uSliceData?.[0]?.length || 56;
+
+    for (let i = 0; i < this.particleCount; i++) {
+      if (this.particleLifetimes && this.particleMaxLifetimes) {
+        this.particleLifetimes[i] += delta;
+        if (this.particleLifetimes[i] >= this.particleMaxLifetimes[i]) {
+          this.respawnParticle(i, positions, colors);
+          continue;
+        }
+      }
+
+      let x = positions[i * 3];
+      let z = positions[i * 3 + 2];
+
+      const lon = 45.0 + ((x + 27.5) / 55.0) * 55.0;
+      const lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
+
+      if (isLandPoint(lat, lon)) {
+        this.respawnParticle(i, positions, colors);
+        continue;
+      }
+
+      // Sample velocity grid from uSliceData and vSliceData
+      let u = 0.3; // Default eastward drift
+      let v = 0.2; // Default northward drift
+
+      if (this.uSliceData && this.vSliceData) {
+        const r = Math.min(rows - 1, Math.max(0, Math.round(((25.0 - lat) / 40.0) * (rows - 1))));
+        const c = Math.min(cols - 1, Math.max(0, Math.round(((lon - 45.0) / 55.0) * (cols - 1))));
+        const uVal = this.uSliceData[r]?.[c];
+        const vVal = this.vSliceData[r]?.[c];
+        if (uVal !== null && uVal !== undefined && !isNaN(uVal)) u = uVal;
+        if (vVal !== null && vVal !== undefined && !isNaN(vVal)) v = vVal;
+      }
+
+      // Particle position advection step
+      const step = 0.08 * this.particleSpeed;
+      x += u * step;
+      z -= v * step;
+
+      positions[i * 3] = x;
+      positions[i * 3 + 2] = z;
+    }
+
+    posAttr.needsUpdate = true;
+    colorAttr.needsUpdate = true;
+  }
+
+  // ─── Public API: Argo Observation Markers & Tracks (Phase 7) ────────────────
+  public setArgoFloatsVisible(visible: boolean) {
+    this.argoFloatsVisible = visible;
+    this.argoGroup.visible = visible;
+    this.trackGroup.visible = visible;
+  }
+
+  public updateArgoFloats(observations: Observation[], selectedId: string | null = null) {
+    // Clear existing float meshes
+    while (this.argoGroup.children.length > 0) {
+      const child = this.argoGroup.children[0];
+      this.argoGroup.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+        else child.material.dispose();
+      }
+    }
+
+    if (!this.argoFloatsVisible || observations.length === 0) return;
+
+    for (const obs of observations) {
+      const isSelected = selectedId === obs.id;
+      const x = ((obs.lon - 45.0) / 55.0) * 55.0 - 27.5;
+      const z = ((obs.lat - (-15.0)) / 40.0) * 40.0 - 20.0;
+
+      // Float sphere beacon pin
+      const sphereGeom = new THREE.SphereGeometry(isSelected ? 0.6 : 0.4, 16, 16);
+      const sphereMat = new THREE.MeshPhongMaterial({
+        color: isSelected ? 0x06b6d4 : 0xf97316,
+        emissive: isSelected ? 0x0891b2 : 0x9a3412,
+        shininess: 80,
+      });
+      const floatMesh = new THREE.Mesh(sphereGeom, sphereMat);
+      floatMesh.position.set(x, 0.5, z);
+      floatMesh.userData = { floatId: obs.id, platform: obs.platformId };
+
+      // Outer glowing aura ring
+      const ringGeom = new THREE.RingGeometry(0.7, 1.1, 32);
+      ringGeom.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: isSelected ? 0x38bdf8 : 0xfb923c,
+        transparent: true,
+        opacity: isSelected ? 0.8 : 0.4,
+        side: THREE.DoubleSide,
+      });
+      const auraMesh = new THREE.Mesh(ringGeom, ringMat);
+      auraMesh.position.set(x, 0.45, z);
+
+      this.argoGroup.add(floatMesh);
+      this.argoGroup.add(auraMesh);
+    }
+  }
+
+  public updateActiveTrack(track: Track | null) {
+    // Clear existing track geometry
+    while (this.trackGroup.children.length > 0) {
+      const child = this.trackGroup.children[0];
+      this.trackGroup.remove(child);
+      if (child instanceof THREE.Line) {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      }
+    }
+
+    if (!track || !track.points || track.points.length < 2) return;
+
+    const points: THREE.Vector3[] = track.points.map((pt) => {
+      const x = ((pt.lon - 45.0) / 55.0) * 55.0 - 27.5;
+      const z = ((pt.lat - (-15.0)) / 40.0) * 40.0 - 20.0;
+      return new THREE.Vector3(x, 0.4, z);
+    });
+
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const material = new THREE.LineDashedMaterial({
+      color: 0x06b6d4,
+      linewidth: 2,
+      scale: 1,
+      dashSize: 0.8,
+      gapSize: 0.4,
+    });
+    const line = new THREE.Line(geometry, material);
+    line.computeLineDistances();
+    this.trackGroup.add(line);
+  }
+
+  public hitTestFloat(normalizedX: number, normalizedY: number): string | null {
+    if (!this.argoGroup.visible) return null;
+    const raycaster = new THREE.Raycaster();
+    const mouseVector = new THREE.Vector2(normalizedX, normalizedY);
+    raycaster.setFromCamera(mouseVector, this.camera);
+
+    const intersects = raycaster.intersectObjects(this.argoGroup.children, true);
+    for (const hit of intersects) {
+      if (hit.object.userData && hit.object.userData.floatId) {
+        return hit.object.userData.floatId;
+      }
+    }
+    return null;
+  }
+
   public getPresetKeys(): string[] {
     return Object.keys(CAMERA_PRESETS);
   }
 
   public getPresets(): Record<string, CameraPreset> {
     return { ...CAMERA_PRESETS };
+  }
+
+  // ─── Phase 9: Bathymetry Terrain Floor Mesh ──────────────────────────────────
+  private buildBathymetryMesh() {
+    // Clear old geometry
+    while (this.bathymetryGroup.children.length > 0) {
+      const c = this.bathymetryGroup.children[0];
+      this.bathymetryGroup.remove(c);
+      if (c instanceof THREE.Mesh) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
+    }
+
+    const ROWS = 40;
+    const COLS = 40;
+    const geometry = new THREE.PlaneGeometry(55, 40, COLS - 1, ROWS - 1);
+    geometry.rotateX(-Math.PI / 2);
+
+    const positions = geometry.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(positions.count * 3);
+
+    // Deterministic bathymetric depth function (matches demoEngine.ts pattern)
+    const seabedDepth = (lat: number, lon: number): number => {
+      if (isLandPoint(lat, lon)) return 0;
+      // Arabian Sea deep basin
+      if (lat > 5 && lat < 20 && lon > 55 && lon < 75) return 3500 + Math.sin(lat * 0.4 + lon * 0.3) * 800;
+      // Bay of Bengal
+      if (lat > 5 && lat < 20 && lon > 80 && lon < 98) return 2800 + Math.cos(lat * 0.5 + lon * 0.4) * 600;
+      // Equatorial band – deeper
+      if (lat > -5 && lat < 5) return 4200 + Math.sin(lon * 0.2) * 400;
+      // Southern Indian Ocean
+      if (lat < -5) return 4800 + Math.sin(lat * 0.3 + lon * 0.2) * 500;
+      // Continental shelf fallback
+      return 200 + Math.abs(Math.sin(lat * 0.5) * Math.cos(lon * 0.4)) * 1500;
+    };
+
+    for (let i = 0; i < positions.count; i++) {
+      const x = positions.getX(i);
+      const z = positions.getZ(i);
+      const lon = 45.0 + ((x + 27.5) / 55.0) * 55.0;
+      const lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
+
+      const depthM = seabedDepth(lat, lon);
+      // 5× visual exaggeration: scale down to scene units (2000m → 10 units)
+      const yDisplace = isLandPoint(lat, lon) ? 0.3 : -(depthM / 2000.0) * 10.0 * this.DEPTH_EXAGGERATION / 5.0;
+      positions.setY(i, yDisplace);
+
+      // Bathymetric color palette: shelf (lighter blue) → deep (near-black)
+      const t = Math.min(1, depthM / 5000);
+      if (isLandPoint(lat, lon)) {
+        colors[i * 3] = 0.08; colors[i * 3 + 1] = 0.15; colors[i * 3 + 2] = 0.06;
+      } else if (t < 0.15) {
+        // Continental shelf — medium blue
+        colors[i * 3] = 0.12; colors[i * 3 + 1] = 0.28; colors[i * 3 + 2] = 0.58;
+      } else if (t < 0.45) {
+        // Upper slope — dark blue
+        const f = (t - 0.15) / 0.30;
+        colors[i * 3] = 0.12 - f * 0.05; colors[i * 3 + 1] = 0.28 - f * 0.14; colors[i * 3 + 2] = 0.58 - f * 0.20;
+      } else if (t < 0.75) {
+        // Deep basin — deep navy
+        const f = (t - 0.45) / 0.30;
+        colors[i * 3] = 0.07 - f * 0.02; colors[i * 3 + 1] = 0.14 - f * 0.06; colors[i * 3 + 2] = 0.38 - f * 0.14;
+      } else {
+        // Abyssal plain — near black with slight teal
+        colors[i * 3] = 0.02; colors[i * 3 + 1] = 0.04; colors[i * 3 + 2] = 0.10;
+      }
+    }
+
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.computeVertexNormals();
+
+    const material = new THREE.MeshPhongMaterial({
+      vertexColors: true,
+      flatShading: false,
+      shininess: 20,
+      specular: new THREE.Color(0x0a1a3f),
+    });
+
+    const mesh = new THREE.Mesh(geometry, material);
+    // Position below surface
+    mesh.position.set(0, -10.5, 0);
+    this.bathymetryGroup.add(mesh);
+  }
+
+  // ─── Phase 9: Toggle Bathymetry Visibility ───────────────────────────────────
+  public toggleBathymetry(visible: boolean) {
+    this.bathymetryVisible = visible;
+    this.bathymetryGroup.visible = visible;
+  }
+
+  // ─── Phase 9: Underwater Camera Mode + Depth Fog Transition ─────────────────
+  public setUnderwaterMode(depthMeters: number) {
+    this.currentDepthMeters = depthMeters;
+    const isUnderwater = depthMeters > 0;
+
+    if (!isUnderwater) {
+      // Surface: reset to space view fog
+      this.scene.fog = new THREE.FogExp2(0x020810, 0.008);
+      this.renderer.setClearColor(0x020810, 1);
+    } else {
+      // Exponential fog density increases with depth
+      const baseDensity = 0.008;
+      const depthFactor = Math.min(1.0, depthMeters / 2000.0);
+      const fogDensity = baseDensity + depthFactor * 0.035;
+
+      // Fog color transitions: surface-teal → midnight-blue → abyss-black
+      let fogR: number, fogG: number, fogB: number;
+      if (depthMeters < 200) {
+        // Epipelagic: bright teal-blue
+        const t = depthMeters / 200;
+        fogR = 0.01 + t * 0.005; fogG = 0.07 + t * 0.02; fogB = 0.14 + t * 0.04;
+      } else if (depthMeters < 1000) {
+        // Mesopelagic: deep navy
+        const t = (depthMeters - 200) / 800;
+        fogR = 0.015 - t * 0.01; fogG = 0.09 - t * 0.06; fogB = 0.18 - t * 0.10;
+      } else {
+        // Bathypelagic: near-black deep ocean
+        const t = Math.min(1, (depthMeters - 1000) / 1000);
+        fogR = 0.005 - t * 0.003; fogG = 0.03 - t * 0.02; fogB = 0.08 - t * 0.06;
+      }
+
+      const fogColor = new THREE.Color(fogR, fogG, fogB);
+      this.scene.fog = new THREE.FogExp2(fogColor.getHex(), fogDensity);
+      this.renderer.setClearColor(fogColor, 1);
+    }
+
+    this.updateDepthLighting(depthMeters);
+  }
+
+  // ─── Phase 9: Depth Zone Dynamic Lighting ───────────────────────────────────
+  public updateDepthLighting(depthMeters: number) {
+    if (depthMeters <= 0) {
+      // Surface: full sunlight
+      this.ambientLight.intensity = 0.5;
+      this.directionalLight.intensity = 1.2;
+      this.hemisphereLight.intensity = 0.4;
+    } else if (depthMeters < 200) {
+      // Epipelagic sunlight zone (0–200m): gradual dimming
+      const t = depthMeters / 200;
+      this.ambientLight.intensity = 0.5 - t * 0.2;
+      this.directionalLight.intensity = 1.2 - t * 0.6;
+      this.hemisphereLight.intensity = 0.4 - t * 0.1;
+    } else if (depthMeters < 1000) {
+      // Mesopelagic twilight zone (200–1000m): dim blue twilight
+      const t = (depthMeters - 200) / 800;
+      this.ambientLight.intensity = 0.30 - t * 0.18;
+      this.directionalLight.intensity = 0.60 - t * 0.48;
+      this.hemisphereLight.intensity = 0.30 - t * 0.15;
+      this.ambientLight.color.set(new THREE.Color(0.1, 0.18, 0.4));
+    } else {
+      // Bathypelagic midnight zone (1000m+): near-complete darkness
+      // Keep hemisphere light at minimum so HUD labels stay legible
+      const t = Math.min(1, (depthMeters - 1000) / 1000);
+      this.ambientLight.intensity = 0.12 - t * 0.06;
+      this.directionalLight.intensity = 0.12 - t * 0.08;
+      this.hemisphereLight.intensity = 0.15; // floor — never zero so labels stay visible
+      this.ambientLight.color.set(new THREE.Color(0.04, 0.06, 0.18));
+    }
+  }
+
+  // ─── Phase 9: Depth Zone Info for HUD ───────────────────────────────────────
+  public getDepthZoneInfo(depthMeters: number): {
+    zone: string;
+    color: string;
+    emoji: string;
+    exaggerated: boolean;
+  } {
+    if (depthMeters <= 0) return { zone: 'Surface', color: '#38bdf8', emoji: '🌊', exaggerated: false };
+    if (depthMeters <= 200) return { zone: 'Epipelagic (Sunlight Zone)', color: '#22d3ee', emoji: '☀️', exaggerated: true };
+    if (depthMeters <= 1000) return { zone: 'Mesopelagic (Twilight Zone)', color: '#818cf8', emoji: '🌒', exaggerated: true };
+    if (depthMeters <= 4000) return { zone: 'Bathypelagic (Midnight Zone)', color: '#1e3a8a', emoji: '🌑', exaggerated: true };
+    return { zone: 'Abyssal Zone', color: '#0f172a', emoji: '⬛', exaggerated: true };
   }
 
   // ─── Resize Handling ────────────────────────────────────────────────────────

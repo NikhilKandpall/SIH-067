@@ -164,3 +164,33 @@ export interface VisualizationState {
   isPlayingTime: boolean;
   playbackSpeed: number;
 }
+
+export interface ComparisonLevel {
+  depthMeters: number;
+  modelValue: number | null;
+  observationValue: number | null;
+  difference: number | null;
+}
+
+export interface ComparisonStatistics {
+  pairedCount: number;
+  bias: number | null;
+  rmse: number | null;
+  mae: number | null;
+}
+
+export interface ComparisonResult {
+  profileId: string;
+  platformId: string;
+  datasetId: string;
+  variable: VariableKey;
+  lat: number;
+  lon: number;
+  timestamp: string;
+  provenance: {
+    model: string;
+    observation: string;
+  };
+  levels: ComparisonLevel[];
+  statistics: ComparisonStatistics;
+}

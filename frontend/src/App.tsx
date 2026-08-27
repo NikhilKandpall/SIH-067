@@ -7,7 +7,9 @@ import {
   VariableKey,
   ScientificSlice,
   Observation,
-  Profile
+  Profile,
+  Track,
+  ComparisonResult
 } from './types/contracts';
 import { INITIAL_APP_STATE, AppState } from './types/state';
 import { VARIABLE_REGISTRY } from './types/variables';
@@ -17,6 +19,7 @@ import { DepthControl } from './components/DepthControl';
 import { TimeControl } from './components/TimeControl';
 import { LayerManager } from './components/LayerManager';
 import { TelemetryInspector } from './components/TelemetryInspector';
+import { ComparisonPanel } from './components/ComparisonPanel';
 import { ScientificColorbar } from './components/ScientificColorbar';
 import { TimelineOverlay } from './components/TimelineOverlay';
 import { OceanViewer } from './ocean3d/OceanViewer';
@@ -30,6 +33,10 @@ export const App: React.FC = () => {
   const [observations, setObservations] = useState<Observation[]>([]);
   const [activeSlice, setActiveSlice] = useState<ScientificSlice | null>(null);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
+  const [activeTrack, setActiveTrack] = useState<Track | null>(null);
+  const [activeComparison, setActiveComparison] = useState<ComparisonResult | null>(null);
+  const [activePalette, setActivePalette] = useState<string>('Thermal');
+  const [isReversed, setIsReversed] = useState<boolean>(false);
   
   const [engineStatus, setEngineStatus] = useState<string>('CHECKING...');
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -77,6 +84,9 @@ export const App: React.FC = () => {
     return () => { mounted = false; };
   }, []);
 
+  const [velocityU, setVelocityU] = useState<ScientificSlice | null>(null);
+  const [velocityV, setVelocityV] = useState<ScientificSlice | null>(null);
+
   // 2. Fetch Active Slice on Variable / Depth / Time Change
   const fetchCurrentSlice = useCallback(async () => {
     if (depths.length === 0 || times.length === 0) return;
@@ -85,20 +95,41 @@ export const App: React.FC = () => {
 
     try {
       setIsLoading(true);
-      const slice = await ApiClient.getSlice({
-        variable: state.selectedVariable,
-        depthMeters: depthObj.depthMeters,
-        timeIso: timeObj.isoString,
-        datasetId: state.selectedDatasetId
-      });
+      const [slice, uSlice, vSlice] = await Promise.all([
+        ApiClient.getSlice({
+          variable: state.selectedVariable,
+          depthMeters: depthObj.depthMeters,
+          timeIso: timeObj.isoString,
+          datasetId: state.selectedDatasetId
+        }),
+        state.layers.velocityVectors.visible
+          ? ApiClient.getSlice({
+              variable: 'current_u',
+              depthMeters: depthObj.depthMeters,
+              timeIso: timeObj.isoString,
+              datasetId: state.selectedDatasetId
+            }).catch(() => null)
+          : Promise.resolve(null),
+        state.layers.velocityVectors.visible
+          ? ApiClient.getSlice({
+              variable: 'current_v',
+              depthMeters: depthObj.depthMeters,
+              timeIso: timeObj.isoString,
+              datasetId: state.selectedDatasetId
+            }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+
       setActiveSlice(slice);
+      setVelocityU(uSlice);
+      setVelocityV(vSlice);
       setErrorMessage(null);
     } catch (err: any) {
       setErrorMessage(err.message || 'Failed to fetch scientific slice');
     } finally {
       setIsLoading(false);
     }
-  }, [state.selectedVariable, state.selectedDepthIndex, state.selectedTimeIndex, state.selectedDatasetId, depths, times]);
+  }, [state.selectedVariable, state.selectedDepthIndex, state.selectedTimeIndex, state.selectedDatasetId, state.layers.velocityVectors.visible, depths, times]);
 
   useEffect(() => {
     fetchCurrentSlice();
@@ -156,14 +187,39 @@ export const App: React.FC = () => {
     }));
   }, [activeSlice, depths, state.selectedDepthIndex, state.selectedVariable, state.selectedTimeIndex, times]);
 
-  // 4. Select In-situ Float & Load Vertical Profile
+  // 4. Select In-situ Float & Load Vertical Profile & Trajectory Track
   const selectFloat = async (id: string) => {
     setState((prev) => ({ ...prev, selectedObservationId: id }));
     try {
-      const profile = await ApiClient.getProfile(id);
+      const [profile, track] = await Promise.all([
+        ApiClient.getProfile(id).catch(() => null),
+        ApiClient.getTrack(id).catch(() => null)
+      ]);
       setActiveProfile(profile);
+      setActiveTrack(track);
+      setActiveComparison(null);
     } catch {
       setActiveProfile(null);
+      setActiveTrack(null);
+      setActiveComparison(null);
+    }
+  };
+
+  // 5. Trigger Scientific Model vs Observation Comparison (Phase 8)
+  const triggerComparison = async () => {
+    if (!state.selectedObservationId) return;
+    try {
+      setIsLoading(true);
+      const res = await ApiClient.getComparison({
+        profileId: state.selectedObservationId,
+        variable: state.selectedVariable,
+        datasetId: state.selectedDatasetId
+      });
+      setActiveComparison(res);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to compute scientific comparison');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -322,7 +378,17 @@ export const App: React.FC = () => {
             time={activeTimeObj.isoString}
             showCurrents={state.layers.velocityVectors.visible}
             showArgo={state.layers.argoFloats.visible}
+            showBathymetry={state.layers.bathymetryMesh?.visible ?? false}
+            slice={activeSlice}
+            velocityU={velocityU}
+            velocityV={velocityV}
+            observations={observations}
+            selectedFloatId={state.selectedObservationId}
+            track={activeTrack}
+            colormap={activePalette}
+            reverseColor={isReversed}
             onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
+            onSelectFloat={selectFloat}
           />
 
           {/* Floating Bottom Overlays: Scientific Colorbar & Timeline */}
@@ -344,6 +410,12 @@ export const App: React.FC = () => {
                 minObserved={activeSlice?.minObserved}
                 maxObserved={activeSlice?.maxObserved}
                 probedValue={state.probedLocation?.value}
+                activePalette={activePalette}
+                isReversed={isReversed}
+                onPaletteChange={(palette, rev) => {
+                  setActivePalette(palette);
+                  setIsReversed(rev);
+                }}
               />
             </div>
 
@@ -403,11 +475,20 @@ export const App: React.FC = () => {
               activeProfile={activeProfile}
               onSelectFloat={selectFloat}
               onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
+              onTriggerComparison={triggerComparison}
             />
           )}
         </aside>
 
       </main>
+
+      {/* Floating Scientific Model vs Observation Comparison Panel */}
+      {activeComparison && (
+        <ComparisonPanel
+          comparison={activeComparison}
+          onClose={() => setActiveComparison(null)}
+        />
+      )}
     </div>
   );
 };

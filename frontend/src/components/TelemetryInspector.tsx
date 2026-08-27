@@ -1,7 +1,8 @@
 import React from 'react';
 import { VariableKey, Observation, Profile } from '../types/contracts';
 import { VARIABLE_REGISTRY } from '../types/variables';
-import { Compass, Radio, MapPin, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { ProfileChart } from './ProfileChart';
+import { Compass, Radio, MapPin, CheckCircle2, AlertTriangle, Activity, GitCompare } from 'lucide-react';
 
 interface TelemetryInspectorProps {
   selectedLocation: {
@@ -21,6 +22,7 @@ interface TelemetryInspectorProps {
   activeProfile: Profile | null;
   onSelectFloat: (id: string) => void;
   onProbeCoordinate: (lat: number, lon: number) => void;
+  onTriggerComparison?: () => void;
 }
 
 export const TelemetryInspector: React.FC<TelemetryInspectorProps> = ({
@@ -31,7 +33,8 @@ export const TelemetryInspector: React.FC<TelemetryInspectorProps> = ({
   selectedFloatId,
   activeProfile,
   onSelectFloat,
-  onProbeCoordinate
+  onProbeCoordinate,
+  onTriggerComparison
 }) => {
   const currentVarMeta = selectedLocation ? VARIABLE_REGISTRY[selectedLocation.variable] : null;
 
@@ -238,32 +241,56 @@ export const TelemetryInspector: React.FC<TelemetryInspectorProps> = ({
         </div>
       </div>
 
-      {/* Quick Profile Mini View if float selected */}
+      {/* Interactive Vertical Profile Stratification Charts */}
       {activeProfile && (
-        <div style={{
-          padding: '8px 10px',
-          background: 'rgba(0,0,0,0.25)',
-          borderRadius: '6px',
-          border: '1px solid var(--border-subtle)',
-          fontSize: '10px'
-        }}>
-          <div style={{ fontWeight: 700, color: '#38bdf8', marginBottom: '4px' }}>
-            PROFILE STRATIFICATION: {activeProfile.platformId}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '4px' }}>
+            <Activity size={13} color="#38bdf8" />
+            <h3 style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', margin: 0 }}>
+              Vertical Profile Stratification
+            </h3>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px', color: 'var(--text-dim)', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '2px' }}>
-            <span>DEPTH</span>
-            <span>TEMP</span>
-            <span>SALINITY</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '110px', overflowY: 'auto', marginTop: '4px' }}>
-            {activeProfile.levels.slice(0, 6).map((lvl) => (
-              <div key={lvl.depthMeters} className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
-                <span>{lvl.depthMeters}m</span>
-                <span style={{ color: '#f97316' }}>{lvl.temperature}°C</span>
-                <span style={{ color: '#06b6d4' }}>{lvl.salinity}</span>
-              </div>
-            ))}
-          </div>
+
+          <ProfileChart
+            title="Depth vs Temperature"
+            variableKey="temperature"
+            unit="°C"
+            color="#f97316"
+            levels={activeProfile.levels}
+          />
+
+          <ProfileChart
+            title="Depth vs Salinity"
+            variableKey="salinity"
+            unit="PSU"
+            color="#06b6d4"
+            levels={activeProfile.levels}
+          />
+
+          {onTriggerComparison && (
+            <button
+              onClick={onTriggerComparison}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '8px 12px',
+                borderRadius: '6px',
+                background: 'rgba(56, 189, 248, 0.15)',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                color: '#38bdf8',
+                cursor: 'pointer',
+                fontSize: '11px',
+                fontWeight: 700,
+                marginTop: '4px',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <GitCompare size={14} />
+              COMPARE MODEL VS OBSERVATION
+            </button>
+          )}
         </div>
       )}
     </aside>
