@@ -1,0 +1,26 @@
+{
+  "name": "oceanxplorer-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "node dist/src/index.js",
+    "build": "node ../frontend/node_modules/typescript/bin/tsc",
+    "start": "node dist/src/index.js",
+    "typecheck": "node ../frontend/node_modules/typescript/bin/tsc --noEmit",
+    "test": "node ../frontend/node_modules/typescript/bin/tsc && node --test dist/tests/health.test.js dist/tests/dataEngine.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.13.5",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

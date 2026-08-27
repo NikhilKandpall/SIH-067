@@ -1,0 +1,29 @@
+{
+  "name": "oceanxplorer",
+  "version": "0.1.0",
+  "description": "OceanXplorer / INCOIS Ocean Digital Twin Platform",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "typecheck:backend": "npm --prefix backend run typecheck",
+    "typecheck:frontend": "npm --prefix frontend run typecheck",
+    "typecheck": "npm run typecheck:backend && npm run typecheck:frontend",
+    "test:backend": "npm --prefix backend run test"
+  },
+  "keywords": [
+    "oceanography",
+    "digital-twin",
+    "threejs",
+    "incois",
+    "visualization"
+  ],
+  "author": "",
+  "license": "ISC"
+}

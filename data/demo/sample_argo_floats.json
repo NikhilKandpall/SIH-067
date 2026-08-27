@@ -1,0 +1,38 @@
+[
+  {
+    "id": "INCOIS-ARGO-2901842",
+    "platform": "ARGO_FLOAT",
+    "region": "Arabian Sea (Central Basin)",
+    "lat": 12.5,
+    "lon": 66.2,
+    "depthMax": 2000,
+    "provenance": "DEMONSTRATION_DATA"
+  },
+  {
+    "id": "INCOIS-ARGO-2901843",
+    "platform": "ARGO_FLOAT",
+    "region": "Bay of Bengal (Central Basin)",
+    "lat": 14.8,
+    "lon": 87.4,
+    "depthMax": 2000,
+    "provenance": "DEMONSTRATION_DATA"
+  },
+  {
+    "id": "INCOIS-ARGO-2901844",
+    "platform": "ARGO_FLOAT",
+    "region": "Equatorial Indian Ocean Jet",
+    "lat": 1.2,
+    "lon": 78.5,
+    "depthMax": 2000,
+    "provenance": "DEMONSTRATION_DATA"
+  },
+  {
+    "id": "INCOIS-ARGO-2901845",
+    "platform": "ARGO_FLOAT",
+    "region": "Somali Current & Upwelling Zone",
+    "lat": 8.4,
+    "lon": 53.8,
+    "depthMax": 2000,
+    "provenance": "DEMONSTRATION_DATA"
+  }
+]
