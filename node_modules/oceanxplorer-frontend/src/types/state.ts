@@ -28,12 +28,14 @@ export interface AppState {
 
   // Visual Layers
   layers: {
-    surfaceRaster: LayerConfig;
-    subsurfaceSlice: LayerConfig;
-    velocityVectors: LayerConfig;
-    bathymetryMesh: LayerConfig;
+    temperature: LayerConfig;
+    currents: LayerConfig;
+    salinity: LayerConfig;
+    chlorophyll: LayerConfig;
     argoFloats: LayerConfig;
-    vesselTracks: LayerConfig;
+    bathymetryMesh: LayerConfig;
+    coastline: LayerConfig;
+    eezBoundary: LayerConfig;
   };
 
   // Time & Animation Control
@@ -43,6 +45,8 @@ export interface AppState {
   // UI State
   activePanel: 'CONTROLS' | 'CHARTS' | 'COMPARISON' | 'EDUCATION' | 'SETTINGS';
   isInspectMode: boolean;
+  isProvenanceOpen: boolean;
+  provenanceLayerId: string | null;
 }
 
 export const INITIAL_CAMERA_STATE: CameraState = {
@@ -62,15 +66,19 @@ export const INITIAL_APP_STATE: AppState = {
   selectedProfileId: null,
   camera: INITIAL_CAMERA_STATE,
   layers: {
-    surfaceRaster: { id: 'surfaceRaster', label: 'Sea Surface Grid', visible: true, opacity: 0.95, type: 'HEATMAP' },
-    subsurfaceSlice: { id: 'subsurfaceSlice', label: 'Depth Slice', visible: true, opacity: 0.85, type: 'HEATMAP' },
-    velocityVectors: { id: 'velocityVectors', label: 'Current Flow Vectors', visible: true, opacity: 0.75, type: 'VECTOR_FLOW' },
-    bathymetryMesh: { id: 'bathymetryMesh', label: '3D Bathymetry Floor', visible: true, opacity: 0.9, type: 'BATHYMETRY' },
-    argoFloats: { id: 'argoFloats', label: 'Argo Floats & Buoys', visible: true, opacity: 1.0, type: 'ARGO_PINS' },
-    vesselTracks: { id: 'vesselTracks', label: 'Research Tracks', visible: false, opacity: 0.8, type: 'VESSEL_TRACK' },
+    temperature: { id: 'temperature', label: 'Sea Temperature Field', visible: true, opacity: 0.95, type: 'HEATMAP', variableKey: 'temperature', units: '°C', provenance: 'DEMONSTRATION_DATA', legendPalette: 'Thermal' },
+    currents: { id: 'currents', label: 'Ocean Current Vectors', visible: true, opacity: 0.85, type: 'VECTOR_FLOW', variableKey: 'current_u', units: 'm/s', provenance: 'DEMONSTRATION_DATA', legendPalette: 'Viridis' },
+    salinity: { id: 'salinity', label: 'Practical Salinity Field', visible: false, opacity: 0.85, type: 'HEATMAP', variableKey: 'salinity', units: 'PSU', provenance: 'DEMONSTRATION_DATA', legendPalette: 'Coolwarm' },
+    chlorophyll: { id: 'chlorophyll', label: 'Chlorophyll-a (Ocean Color)', visible: false, opacity: 0.80, type: 'HEATMAP', variableKey: 'chlorophyll', units: 'mg/m³', provenance: 'DEMONSTRATION_DATA', legendPalette: 'Spectral' },
+    argoFloats: { id: 'argoFloats', label: 'Argo In-Situ Floats & Tracks', visible: true, opacity: 1.0, type: 'ARGO_PINS', provenance: 'DEMONSTRATION_DATA' },
+    bathymetryMesh: { id: 'bathymetryMesh', label: '3D Bathymetry Floor Relief', visible: true, opacity: 0.90, type: 'BATHYMETRY', units: 'meters', provenance: 'DEMONSTRATION_DATA' },
+    coastline: { id: 'coastline', label: 'Coastline & Shorelines', visible: true, opacity: 1.0, type: 'COASTLINE', provenance: 'DEMONSTRATION_DATA' },
+    eezBoundary: { id: 'eezBoundary', label: 'Indian Ocean EEZ Context', visible: true, opacity: 0.60, type: 'BOUNDARY', provenance: 'DEMONSTRATION_DATA' },
   },
   isPlayingTime: false,
   playbackFps: 1.0,
   activePanel: 'CONTROLS',
   isInspectMode: true,
+  isProvenanceOpen: false,
+  provenanceLayerId: null,
 };

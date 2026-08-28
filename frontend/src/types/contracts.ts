@@ -143,7 +143,11 @@ export interface LayerConfig {
   label: string;
   visible: boolean;
   opacity: number;
-  type: 'HEATMAP' | 'VECTOR_FLOW' | 'BATHYMETRY' | 'ARGO_PINS' | 'ISOSURFACE' | 'VESSEL_TRACK';
+  type: 'HEATMAP' | 'VECTOR_FLOW' | 'BATHYMETRY' | 'ARGO_PINS' | 'ISOSURFACE' | 'VESSEL_TRACK' | 'COASTLINE' | 'BOUNDARY';
+  variableKey?: VariableKey;
+  units?: string;
+  provenance?: ProvenanceType;
+  legendPalette?: string;
 }
 
 export interface CameraState {

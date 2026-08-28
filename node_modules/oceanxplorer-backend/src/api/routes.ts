@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { defaultDataService } from '../services/dataService.js';
+import { defaultComparisonService } from '../services/comparisonService.js';
 
 export const apiRouter = Router();
 
@@ -103,7 +104,21 @@ apiRouter.get('/tracks/:id', asyncHandler(async (req, res) => {
   res.json({ data: track });
 }));
 
-// 13. GET /metadata
+// 13. GET /comparison (Model vs Observation scientific comparison)
+apiRouter.get('/comparison', asyncHandler(async (req, res) => {
+  const profileId = (req.query.profileId as string) || (req.query.id as string);
+  if (!profileId) {
+    res.status(400).json({ error: "Query parameter 'profileId' is required", status: 400 });
+    return;
+  }
+  const variable = (req.query.variable as any) || 'temperature';
+  const datasetId = (req.query.datasetId as string) || 'incois-demo-hindcast-01';
+
+  const comparison = await defaultComparisonService.compareProfileWithModel(profileId, variable, datasetId);
+  res.json({ data: comparison });
+}));
+
+// 14. GET /metadata
 apiRouter.get('/metadata', asyncHandler(async (_req, res) => {
   const metadata = await defaultDataService.getMetadata();
   res.json({ data: metadata });

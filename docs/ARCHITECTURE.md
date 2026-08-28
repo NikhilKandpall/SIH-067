@@ -1,105 +1,99 @@
-# OceanXplorer Architecture & Developer Guide
+# OceanXplorer — Architecture Specification
 
-## 1. Overview
-OceanXplorer is a browser-based 3D ocean visualization and digital twin platform modeled for the Indian National Centre for Ocean Information Services (INCOIS).
+## 1. Architectural Philosophy
 
-The system models the Indian Ocean basin (Arabian Sea, Bay of Bengal, and Equatorial Indian Ocean) across multiple vertical depth strata and temporal dimensions.
-
----
-
-## 2. Core Architectural Principles
-
-### A. Separation of 3D Engine & Business Logic
-- **Presentation / Shell**: React components (`frontend/src/components`) manage user input, HUD panels, coordinate readouts, and state dispatch.
-- **3D Graphics Engine**: Pure WebGL / Three.js modules (`frontend/src/ocean3d`) render the scene, manage vertex/fragment shaders, bathymetric elevations, and particle advection without React lifecycle overhead.
-- **Scientific Interpolation & Colormaps**: Independent numerical functions map discrete simulation arrays into continuous visual shaders with strict physical bounds.
-
-### B. Scientific Data Provenance & Trust
-- All data ingested and rendered is tagged with an explicit provenance level:
-  - `REAL_DATA`: Authenticated telemetry from in-situ platforms (Argo, moored buoys, RAMA array) or INCOIS numerical hindcasts.
-  - `DEMONSTRATION_DATA`: Deterministic offline simulation datasets with physically consistent ranges.
-  - `EDUCATIONAL_SIMULATION`: Simplified synthetic models for learning (e.g. pycnocline/thermocline profiles).
-  - `VISUAL_EFFECT`: Non-measured aesthetic enhancements (e.g., surface sun glint, caustic animation).
-- **Rule**: Never fabricate readings or imply synthetic data originates from live INCOIS feeds.
+OceanXplorer is engineered around three non-negotiable architectural principles:
+1. **Strict Engine/UI Decoupling**: The 3D WebGL rendering engine (`OceanViewerEngine.ts`) is completely isolated from React lifecycle re-renders. React acts strictly as an imperative controller via a clean Handle API (`OceanViewerHandle`).
+2. **Deterministic Data Independence**: The platform runs 100% offline using a mathematical simulation engine modeling the Indian Ocean basin ($15^\circ\text{S}–25^\circ\text{N}, 45^\circ\text{E}–100^\circ\text{E}$) with zero external infrastructure dependencies.
+3. **Uncompromising Scientific Provenance**: Every visualization pixel and numerical value is traceable to an explicit source classification (`REAL_DATA`, `DEMONSTRATION_DATA`, `EDUCATIONAL_SIMULATION`, `VISUAL_EFFECT`).
 
 ---
 
-## 3. Directory Layout
+## 2. Layered Architecture Diagram
 
 ```text
-ocean/
-├── frontend/
-│   ├── src/
-│   │   ├── components/       # Scientific UI panels, depth/time controls, HUD
-│   │   ├── ocean3d/          # 3D viewport, shaders, ocean surface, bathymetry, particles
-│   │   ├── charts/           # Vertical profiles, time-series, TS-diagrams
-│   │   ├── layers/           # Raster layers, vector fields, float markers
-│   │   ├── education/        # Educational storyboards, thermocline explainer
-│   │   ├── gamification/     # Research vessel missions, exploration challenges
-│   │   ├── services/         # API client, cache layer, data adapters
-│   │   └── types/            # Shared TypeScript contracts & schemas
-│   ├── public/
-│   ├── package.json
-│   ├── tsconfig.json
-│   └── vite.config.ts
-│
-├── backend/
-│   ├── src/
-│   │   ├── api/              # REST routes (/datasets, /slice, /observations, /health)
-│   │   ├── datasets/         # In-memory / synthetic Indian Ocean grid generator
-│   │   ├── models/           # Typed domain models
-│   │   ├── services/         # Slicing, sub-setting, spatial filtering
-│   │   ├── processing/       # Scientific transformations & grid interpolation
-│   │   └── plugins/          # Extensible data adapters (INCOIS, Argo, NetCDF)
-│   ├── tests/
-│   ├── package.json
-│   └── tsconfig.json
-│
-├── data/
-│   ├── demo/                 # Deterministic mock datasets & Argo float catalogs
-│   └── samples/              # Reference bathymetry and colormaps
-│
-├── docs/                     # Architecture & API documentation
-├── scripts/                  # Seed, benchmark, and build verification scripts
-├── BASELINE.md
-└── OceanXplorer_Antigravity_Build_Protocol.md
+┌────────────────────────────────────────────────────────────────────────┐
+│                          PRESENTATION LAYER                            │
+│                                                                        │
+│   React UI Workstation Shell (App.tsx)                                 │
+│   ├── Navigation & Telemetry: Header.tsx, ScientificColorbar.tsx       │
+│   ├── Control Overlays: DepthControl.tsx, TimeControl.tsx, Timeline    │
+│   ├── Data Inspection: TelemetryInspector.tsx, ComparisonPanel.tsx     │
+│   ├── Modals: SearchModal, ShareModal, ExportModal, AccessibilityModal │
+│   └── Trust & Lineage: ProvenanceDrawer.tsx, DemoTourOverlay.tsx       │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+                                    │ Props & Imperative OceanViewerHandle
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                        3D VISUALIZATION ENGINE                         │
+│                                                                        │
+│   OceanViewer.tsx (Embeddable Component Wrapper)                       │
+│   └── OceanViewerEngine.ts (Three.js WebGL Controller)                 │
+│       ├── Camera Controller (Orbit, Pan, Smooth Slerp FlyTo)           │
+│       ├── Geographic Projector (Lat/Lon -> Spherical/Cartesian 3D)     │
+│       ├── Dynamic Surface Mesh & Custom Color Shader                   │
+│       ├── Velocity Particle Streamlines (GPU Points)                   │
+│       ├── In-Situ Float Billboards & Drift Lines                       │
+│       └── ETOPO1 Topography Mesh & Bathymetric Relief                  │
+│                                                                        │
+│   Graceful Fallback: Map2DFallback.tsx (2D HTML5 Canvas)               │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+                                    │ Async API Invocations
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                         CLIENT SERVICE LAYER                           │
+│                                                                        │
+│   ApiClient (apiClient.ts)                                             │
+│   ├── In-Memory LRU Cache (Slice, Profile, Track caches)               │
+│   └── Request Cancellation & Debounce Handling                         │
+│                                                                        │
+│   UrlStateService (urlState.ts)                                        │
+│   └── Query String Encoder / Decoder (Deep Linking)                    │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+                                    │ HTTP REST / JSON (:3001)
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                           API & SERVER LAYER                           │
+│                                                                        │
+│   Express Backend (backend/src/index.ts)                               │
+│   ├── Route Handlers: /api/datasets, /api/slice, /api/observations...  │
+│   ├── Comparison Service: Model vs Float Collocation & Validation      │
+│   ├── Dataset Adapter Plugin Interface (IDatasetAdapter)               │
+│   │   └── IncoisDemoAdapter -> Deterministic Demo Engine               │
+│   └── In-Memory Synthetic Spatial Grid Generator (41×56, 7 Depths)     │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 4. Central Variable Registry
+## 3. Component Communication Model
 
-| Variable Key | Standard Name | Units | Range | Status | Provenance |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `temperature` | `sea_water_temperature` | °C | 4.0 – 32.0 | Available | `DEMONSTRATION_DATA` |
-| `salinity` | `sea_water_practical_salinity` | PSU | 32.0 – 37.0 | Available | `DEMONSTRATION_DATA` |
-| `current_u` | `eastward_sea_water_velocity` | m/s | -1.5 – 1.5 | Available | `DEMONSTRATION_DATA` |
-| `current_v` | `northward_sea_water_velocity` | m/s | -1.5 – 1.5 | Available | `DEMONSTRATION_DATA` |
-| `chlorophyll` | `mass_concentration_of_chlorophyll_a_in_sea_water` | mg/m³ | 0.01 – 10.0 | Planned | `DEMONSTRATION_DATA` |
-| `oxygen` | `volume_fraction_of_oxygen_in_sea_water` | μmol/kg | 10.0 – 260.0 | Planned | `DEMONSTRATION_DATA` |
+### Imperative 3D Handle
+To prevent expensive WebGL scene rebuilds during rapid slider interactions, the React layer communicates with `OceanViewerEngine` via the `OceanViewerHandle` interface:
+
+```typescript
+export interface OceanViewerHandle {
+  flyTo: (preset: CameraPreset) => void;
+  setVariable: (variable: VariableKey) => void;
+  setDepth: (depthMeters: number) => void;
+  setTime: (timeIso: string) => void;
+  setColormap: (colormap: string, reverse?: boolean) => void;
+  toggleLayer: (layerId: string, visible: boolean) => void;
+  setLayerOpacity: (layerId: string, opacity: number) => void;
+  resetCamera: () => void;
+  getCanvas: () => HTMLCanvasElement | null;
+  takeScreenshot: () => string | null;
+}
+```
 
 ---
 
-## 5. Development & Build Commands
+## 4. State Management Strategy
 
-- **Install dependencies**:
-  ```bash
-  npm install
-  ```
-- **Typecheck frontend and backend**:
-  ```bash
-  npm run typecheck
-  ```
-- **Run Backend**:
-  ```bash
-  npm run dev:backend
-  ```
-- **Run Frontend**:
-  ```bash
-  npm run dev:frontend
-  ```
-- **Build Frontend & Backend**:
-  ```bash
-  npm run build:backend
-  npm run build:frontend
-  ```
+1. **Workspace State (`AppState`)**: Centralized in `types/state.ts`. Captures selected dataset, variable, depth index, time index, active layer visibility/opacity, probed coordinate, selected float ID, and active UI panels.
+2. **URL Query Serialization**: Two-way synchronization via `UrlStateService`. Every scientific view can be shared via a URL link:
+   `http://localhost:5173/?var=temperature&depth=100&time=2026-08-22T00:00:00Z&lat=12.5&lon=66.2&floatId=WMO-6902765`
+3. **Caching Layer**: `ApiClient` maintains separate LRU caches for 2D slices (`sliceCache`), vertical profiles (`profileCache`), and drift tracks (`trackCache`), guaranteeing instant navigation when scrubbing between previously loaded timesteps.

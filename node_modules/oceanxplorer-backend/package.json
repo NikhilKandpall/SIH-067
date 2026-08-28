@@ -9,7 +9,7 @@
     "build": "node ../frontend/node_modules/typescript/bin/tsc",
     "start": "node dist/src/index.js",
     "typecheck": "node ../frontend/node_modules/typescript/bin/tsc --noEmit",
-    "test": "node ../frontend/node_modules/typescript/bin/tsc && node --test dist/tests/health.test.js dist/tests/dataEngine.test.js"
+    "test": "node ../frontend/node_modules/typescript/bin/tsc && node --test dist/tests/health.test.js dist/tests/dataEngine.test.js dist/tests/comparison.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

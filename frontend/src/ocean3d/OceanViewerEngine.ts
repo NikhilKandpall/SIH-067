@@ -159,7 +159,20 @@ export class OceanViewerEngine {
 
   // Bathymetry + Underwater Depth Experience (Phase 9)
   private bathymetryGroup: THREE.Group;
-  private DEPTH_EXAGGERATION = 5.0;
+  public readonly DEPTH_EXAGGERATION = 5.0;
+  private bathymetryVisible = false;
+  private currentDepthMeters = 0;
+
+  // Maritime Context & Boundaries (Phase 10)
+  private eezGroup: THREE.Group;
+
+  public isBathymetryVisible(): boolean {
+    return this.bathymetryVisible;
+  }
+
+  public getCurrentDepthMeters(): number {
+    return this.currentDepthMeters;
+  }
 
   // State tracking
   private _disposed = false;
@@ -212,11 +225,13 @@ export class OceanViewerEngine {
     this.trackGroup = new THREE.Group();
     this.bathymetryGroup = new THREE.Group();
     this.bathymetryGroup.visible = false;
+    this.eezGroup = new THREE.Group();
     this.scene.add(this.landGroup);
     this.scene.add(this.gridLines);
     this.scene.add(this.argoGroup);
     this.scene.add(this.trackGroup);
     this.scene.add(this.bathymetryGroup);
+    this.scene.add(this.eezGroup);
 
     this.buildOceanSurface();
     this.buildLandMasses();
@@ -225,6 +240,7 @@ export class OceanViewerEngine {
     this.buildStarfield();
     this.buildParticleSystem();
     this.buildBathymetryMesh();
+    this.buildEEZBoundaries();
 
     // ── Initial Camera ──
     this.flyTo('INDIAN_OCEAN_OVERVIEW', false);
@@ -600,6 +616,95 @@ export class OceanViewerEngine {
     this.gridLines.visible = visible;
   }
 
+  // ─── Public API: Layer Visibility & Opacity Management (Phase 10) ────────────
+  public setSurfaceOpacity(opacity: number) {
+    if (this.oceanMesh && this.oceanMesh.material instanceof THREE.Material) {
+      this.oceanMesh.material.opacity = Math.max(0.05, Math.min(1.0, opacity));
+      this.oceanMesh.material.transparent = true;
+    }
+  }
+
+  public setCoastlineVisible(visible: boolean) {
+    this.landGroup.visible = visible;
+  }
+
+  public setCoastlineOpacity(opacity: number) {
+    this.landGroup.traverse((obj) => {
+      if (obj instanceof THREE.Points && obj.material instanceof THREE.Material) {
+        obj.material.opacity = Math.max(0.1, Math.min(1.0, opacity));
+        obj.material.transparent = true;
+      }
+    });
+  }
+
+  public setEEZVisible(visible: boolean) {
+    this.eezGroup.visible = visible;
+  }
+
+  public setEEZOpacity(opacity: number) {
+    this.eezGroup.traverse((obj) => {
+      if (obj instanceof THREE.Line && obj.material instanceof THREE.Material) {
+        obj.material.opacity = Math.max(0.1, Math.min(1.0, opacity));
+        obj.material.transparent = true;
+      }
+    });
+  }
+
+  public setBathymetryOpacity(opacity: number) {
+    this.bathymetryGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.Material) {
+        obj.material.opacity = Math.max(0.1, Math.min(1.0, opacity));
+        obj.material.transparent = opacity < 0.99;
+      }
+    });
+  }
+
+  public setParticlesOpacity(opacity: number) {
+    if (this.particlePoints && this.particlePoints.material instanceof THREE.Material) {
+      this.particlePoints.material.opacity = Math.max(0.1, Math.min(1.0, opacity));
+    }
+  }
+
+  // ─── Maritime Context: Indian Ocean EEZ Boundaries (Phase 10) ───────────────
+  private buildEEZBoundaries() {
+    while (this.eezGroup.children.length > 0) {
+      const c = this.eezGroup.children[0];
+      this.eezGroup.remove(c);
+      if (c instanceof THREE.Line) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
+    }
+
+    const eezMat = new THREE.LineDashedMaterial({
+      color: 0xec4899,
+      linewidth: 1.5,
+      scale: 1,
+      dashSize: 0.8,
+      gapSize: 0.4,
+      transparent: true,
+      opacity: 0.6,
+    });
+
+    const eezPolylines: [number, number][][] = [
+      // Arabian Sea EEZ corridor
+      [[23.0, 66.0], [20.0, 67.5], [16.0, 69.0], [12.0, 70.5], [8.0, 71.5], [5.0, 72.5], [4.5, 74.0], [5.5, 76.5]],
+      // Bay of Bengal EEZ corridor
+      [[21.5, 89.0], [19.0, 86.5], [15.0, 83.5], [11.0, 81.5], [7.5, 81.5], [5.5, 79.5]],
+      // Andaman & Nicobar EEZ corridor
+      [[14.0, 91.0], [14.0, 94.5], [6.0, 94.5], [6.0, 91.5], [14.0, 91.0]]
+    ];
+
+    for (const poly of eezPolylines) {
+      const pts = poly.map(([lat, lon]) => {
+        const x = ((lon - 45.0) / 55.0) * 55.0 - 27.5;
+        const z = ((lat - (-15.0)) / 40.0) * 40.0 - 20.0;
+        return new THREE.Vector3(x, 0.35, z);
+      });
+      const geom = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(geom, eezMat);
+      line.computeLineDistances();
+      this.eezGroup.add(line);
+    }
+  }
+
   // ─── Public API: Scientific Field Data Update (Phase 5) ─────────────────────
   public updateDataSlice(
     slice: ScientificSlice | null,
@@ -923,27 +1028,57 @@ export class OceanViewerEngine {
       if (c instanceof THREE.Mesh) { c.geometry.dispose(); (c.material as THREE.Material).dispose(); }
     }
 
-    const ROWS = 40;
-    const COLS = 40;
+    const ROWS = 60;
+    const COLS = 60;
     const geometry = new THREE.PlaneGeometry(55, 40, COLS - 1, ROWS - 1);
     geometry.rotateX(-Math.PI / 2);
 
     const positions = geometry.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(positions.count * 3);
 
-    // Deterministic bathymetric depth function (matches demoEngine.ts pattern)
+    // Realistic Indian Ocean Bathymetric Geomorphology
     const seabedDepth = (lat: number, lon: number): number => {
       if (isLandPoint(lat, lon)) return 0;
-      // Arabian Sea deep basin
-      if (lat > 5 && lat < 20 && lon > 55 && lon < 75) return 3500 + Math.sin(lat * 0.4 + lon * 0.3) * 800;
-      // Bay of Bengal
-      if (lat > 5 && lat < 20 && lon > 80 && lon < 98) return 2800 + Math.cos(lat * 0.5 + lon * 0.4) * 600;
-      // Equatorial band – deeper
-      if (lat > -5 && lat < 5) return 4200 + Math.sin(lon * 0.2) * 400;
-      // Southern Indian Ocean
-      if (lat < -5) return 4800 + Math.sin(lat * 0.3 + lon * 0.2) * 500;
-      // Continental shelf fallback
-      return 200 + Math.abs(Math.sin(lat * 0.5) * Math.cos(lon * 0.4)) * 1500;
+
+      let depth = 3800.0; // Base abyssal plain
+
+      // Ninety East Ridge (88°E - 90°E, 15°S - 10°N)
+      const distNinetyEast = Math.abs(lon - 89.0);
+      if (distNinetyEast < 2.0 && lat >= -15.0 && lat <= 10.0) {
+        depth -= 2000.0 * (1.0 - distNinetyEast / 2.0);
+      }
+
+      // Carlsberg Ridge (NW-SE trending spreading center in Arabian Sea / W. Indian Ocean)
+      const carlsbergAxis = 45.0 + (lat + 15.0) * 0.8;
+      const distCarlsberg = Math.abs(lon - carlsbergAxis);
+      if (distCarlsberg < 2.5 && lat >= -15.0 && lat <= 15.0) {
+        depth -= 1800.0 * (1.0 - distCarlsberg / 2.5);
+      }
+
+      // Chagos-Laccadive Ridge (N-S volcanic ridge along 72.5°E)
+      const distChagos = Math.abs(lon - 72.5);
+      if (distChagos < 1.5 && lat >= -10.0 && lat <= 14.0) {
+        depth -= 2200.0 * (1.0 - distChagos / 1.5);
+      }
+
+      // Sunda / Java Trench (subduction zone off Sumatra/Java, down to 6500m)
+      if (lon >= 92.0 && lon <= 100.0 && lat >= -12.0 && lat <= 6.0) {
+        const distTrench = Math.abs(lon - (94.0 + (lat + 12.0) * 0.4));
+        if (distTrench < 1.8) {
+          depth += 2400.0 * (1.0 - distTrench / 1.8);
+        }
+      }
+
+      // Continental Shelves (shallow marine zones)
+      if (lat >= 18.0 && lat <= 24.0 && lon >= 68.0 && lon <= 73.0) depth = Math.min(depth, 140.0);
+      if (lat >= 19.0 && lat <= 23.0 && lon >= 86.0 && lon <= 92.0) depth = Math.min(depth, 90.0);
+      if (lat >= 8.0 && lat <= 14.0 && lon >= 74.5 && lon <= 77.0) depth = Math.min(depth, 180.0);
+      if (lat >= 8.0 && lat <= 16.0 && lon >= 79.5 && lon <= 82.5) depth = Math.min(depth, 200.0);
+
+      // Micro-relief harmonics for natural seafloor texture
+      depth += Math.sin(lat * 0.8) * Math.cos(lon * 0.7) * 120.0;
+
+      return Math.max(20.0, Math.min(7000.0, depth));
     };
 
     for (let i = 0; i < positions.count; i++) {
@@ -953,44 +1088,47 @@ export class OceanViewerEngine {
       const lat = -15.0 + ((z + 20.0) / 40.0) * 40.0;
 
       const depthM = seabedDepth(lat, lon);
-      // 5× visual exaggeration: scale down to scene units (2000m → 10 units)
-      const yDisplace = isLandPoint(lat, lon) ? 0.3 : -(depthM / 2000.0) * 10.0 * this.DEPTH_EXAGGERATION / 5.0;
+      // Visual depth exaggeration: maps 2000m to -10 scene units
+      const yDisplace = isLandPoint(lat, lon) ? 0.2 : -(depthM / 2000.0) * 10.0;
       positions.setY(i, yDisplace);
 
-      // Bathymetric color palette: shelf (lighter blue) → deep (near-black)
-      const t = Math.min(1, depthM / 5000);
+      // Scientific Bathymetric Hypsometric Colormap
       if (isLandPoint(lat, lon)) {
-        colors[i * 3] = 0.08; colors[i * 3 + 1] = 0.15; colors[i * 3 + 2] = 0.06;
-      } else if (t < 0.15) {
-        // Continental shelf — medium blue
-        colors[i * 3] = 0.12; colors[i * 3 + 1] = 0.28; colors[i * 3 + 2] = 0.58;
-      } else if (t < 0.45) {
-        // Upper slope — dark blue
-        const f = (t - 0.15) / 0.30;
-        colors[i * 3] = 0.12 - f * 0.05; colors[i * 3 + 1] = 0.28 - f * 0.14; colors[i * 3 + 2] = 0.58 - f * 0.20;
-      } else if (t < 0.75) {
-        // Deep basin — deep navy
-        const f = (t - 0.45) / 0.30;
-        colors[i * 3] = 0.07 - f * 0.02; colors[i * 3 + 1] = 0.14 - f * 0.06; colors[i * 3 + 2] = 0.38 - f * 0.14;
+        // Coastal land boundary
+        colors[i * 3] = 0.06; colors[i * 3 + 1] = 0.12; colors[i * 3 + 2] = 0.08;
+      } else if (depthM < 200) {
+        // Continental Shelf (Sunlight zone): Turquoise / cyan highlight
+        colors[i * 3] = 0.08; colors[i * 3 + 1] = 0.45; colors[i * 3 + 2] = 0.75;
+      } else if (depthM < 1500) {
+        // Upper slope & prominent oceanic ridges: Cobalt blue
+        const f = (depthM - 200) / 1300;
+        colors[i * 3] = 0.08 - f * 0.03; colors[i * 3 + 1] = 0.45 - f * 0.22; colors[i * 3 + 2] = 0.75 - f * 0.15;
+      } else if (depthM < 3500) {
+        // Mid slope to deep basin: Deep navy
+        const f = (depthM - 1500) / 2000;
+        colors[i * 3] = 0.05 - f * 0.02; colors[i * 3 + 1] = 0.23 - f * 0.12; colors[i * 3 + 2] = 0.60 - f * 0.25;
+      } else if (depthM < 5000) {
+        // Abyssal plain: Midnight dark blue
+        const f = (depthM - 3500) / 1500;
+        colors[i * 3] = 0.03 - f * 0.015; colors[i * 3 + 1] = 0.11 - f * 0.06; colors[i * 3 + 2] = 0.35 - f * 0.18;
       } else {
-        // Abyssal plain — near black with slight teal
-        colors[i * 3] = 0.02; colors[i * 3 + 1] = 0.04; colors[i * 3 + 2] = 0.10;
+        // Hadal deep trenches (Sunda Trench): Deep abyssal violet/black
+        colors[i * 3] = 0.012; colors[i * 3 + 1] = 0.035; colors[i * 3 + 2] = 0.12;
       }
     }
 
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geometry.computeVertexNormals();
 
-    const material = new THREE.MeshPhongMaterial({
+    const material = new THREE.MeshStandardMaterial({
       vertexColors: true,
+      roughness: 0.8,
+      metalness: 0.1,
       flatShading: false,
-      shininess: 20,
-      specular: new THREE.Color(0x0a1a3f),
     });
 
     const mesh = new THREE.Mesh(geometry, material);
-    // Position below surface
-    mesh.position.set(0, -10.5, 0);
+    mesh.position.set(0, 0, 0);
     this.bathymetryGroup.add(mesh);
   }
 

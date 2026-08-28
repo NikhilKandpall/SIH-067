@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { ApiClient } from './services/apiClient';
 import {
   Dataset,
@@ -22,7 +22,18 @@ import { TelemetryInspector } from './components/TelemetryInspector';
 import { ComparisonPanel } from './components/ComparisonPanel';
 import { ScientificColorbar } from './components/ScientificColorbar';
 import { TimelineOverlay } from './components/TimelineOverlay';
-import { OceanViewer } from './ocean3d/OceanViewer';
+import { OceanViewer, OceanViewerHandle } from './ocean3d/OceanViewer';
+import { ProvenanceDrawer } from './components/ProvenanceDrawer';
+import { SearchModal, SearchResult } from './components/SearchModal';
+import { ShareModal } from './components/ShareModal';
+import { ExportModal } from './components/ExportModal';
+import { AccessibilityModal } from './components/AccessibilityModal';
+import { Map2DFallback } from './components/Map2DFallback';
+import { EmbedExampleHost } from './components/EmbedExampleHost';
+import { ViewportErrorBoundary, ErrorBoundary } from './components/ErrorBoundary';
+import { LoadingOverlay } from './components/LoadingOverlay';
+import { DemoTourOverlay, DemoTourStep } from './components/DemoTourOverlay';
+import { UrlStateService } from './services/urlState';
 import { AlertCircle, Sliders, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -31,6 +42,7 @@ export const App: React.FC = () => {
   const [depths, setDepths] = useState<DepthLevel[]>([]);
   const [times, setTimes] = useState<TimeStep[]>([]);
   const [observations, setObservations] = useState<Observation[]>([]);
+  const [serverMetadata, setServerMetadata] = useState<Record<string, unknown> | null>(null);
   const [activeSlice, setActiveSlice] = useState<ScientificSlice | null>(null);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
   const [activeTrack, setActiveTrack] = useState<Track | null>(null);
@@ -42,23 +54,48 @@ export const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Phase 11, 12, 14: Modals, visual accessibility, embed demo, and jury tour states
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
+  const [isShareOpen, setIsShareOpen] = useState<boolean>(false);
+  const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
+  const [isA11yOpen, setIsA11yOpen] = useState<boolean>(false);
+  const [highContrast, setHighContrast] = useState<boolean>(false);
+  const [is2DFallback, setIs2DFallback] = useState<boolean>(false);
+  const [showEmbedDemo, setShowEmbedDemo] = useState<boolean>(false);
+  const [isDemoTourOpen, setIsDemoTourOpen] = useState<boolean>(false);
+
+  const viewerRef = React.useRef<OceanViewerHandle>(null);
+
   // Responsive sidebar toggles
   const [leftPanelOpen, setLeftPanelOpen] = useState<boolean>(true);
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(true);
 
-  // 1. Initial Metadata & Catalog Bootstrap
+  // Hotkey listener for Ctrl+K search
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+        e.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // 1. Initial Metadata & Catalog Bootstrap + URL State Restoration
   useEffect(() => {
     let mounted = true;
 
     async function bootstrap() {
       try {
         setIsLoading(true);
-        const [health, dsList, depthList, timeList, obsList] = await Promise.all([
+        const [health, dsList, depthList, timeList, obsList, meta] = await Promise.all([
           ApiClient.getHealth().catch(() => ({ status: 'STANDALONE' })),
           ApiClient.getDatasets().catch(() => []),
           ApiClient.getDepths().catch(() => []),
           ApiClient.getTimes().catch(() => []),
-          ApiClient.getObservations().catch(() => [])
+          ApiClient.getObservations().catch(() => []),
+          ApiClient.getMetadata().catch(() => null)
         ]);
 
         if (!mounted) return;
@@ -68,9 +105,37 @@ export const App: React.FC = () => {
         setDepths(depthList);
         setTimes(timeList);
         setObservations(obsList);
+        setServerMetadata(meta);
 
-        // Probe initial location in central Arabian Sea
-        probeCoordinate(12.5, 66.2, 0, 'temperature', timeList[0]?.isoString || '2026-08-20T00:00:00Z');
+        // Phase 11: Restore State from URL query parameters if present
+        const urlParams = UrlStateService.parse();
+        const initialVar = urlParams.variable || 'temperature';
+        const initialDepthIdx = urlParams.depthMeters !== undefined
+          ? Math.max(0, depthList.findIndex((d) => d.depthMeters === urlParams.depthMeters))
+          : 0;
+        const initialTimeIdx = urlParams.timeIso
+          ? Math.max(0, timeList.findIndex((t) => t.isoString === urlParams.timeIso))
+          : 0;
+
+        if (urlParams.variable || urlParams.depthMeters !== undefined || urlParams.timeIso) {
+          setState((prev) => ({
+            ...prev,
+            selectedVariable: initialVar,
+            selectedDepthIndex: initialDepthIdx !== -1 ? initialDepthIdx : 0,
+            selectedTimeIndex: initialTimeIdx !== -1 ? initialTimeIdx : 0
+          }));
+        }
+
+        const probeLat = urlParams.lat ?? 12.5;
+        const probeLon = urlParams.lon ?? 66.2;
+        const probeDepth = depthList[initialDepthIdx !== -1 ? initialDepthIdx : 0]?.depthMeters || 0;
+        const probeTime = timeList[initialTimeIdx !== -1 ? initialTimeIdx : 0]?.isoString || '2026-08-20T00:00:00Z';
+
+        if (urlParams.floatId) {
+          selectFloat(urlParams.floatId);
+        }
+
+        probeCoordinate(probeLat, probeLon, probeDepth, initialVar, probeTime);
       } catch (err: any) {
         if (mounted) {
           setErrorMessage(err.message || 'Failed to initialize scientific workspace');
@@ -102,7 +167,7 @@ export const App: React.FC = () => {
           timeIso: timeObj.isoString,
           datasetId: state.selectedDatasetId
         }),
-        state.layers.velocityVectors.visible
+        state.layers.currents.visible
           ? ApiClient.getSlice({
               variable: 'current_u',
               depthMeters: depthObj.depthMeters,
@@ -110,7 +175,7 @@ export const App: React.FC = () => {
               datasetId: state.selectedDatasetId
             }).catch(() => null)
           : Promise.resolve(null),
-        state.layers.velocityVectors.visible
+        state.layers.currents.visible
           ? ApiClient.getSlice({
               variable: 'current_v',
               depthMeters: depthObj.depthMeters,
@@ -129,7 +194,7 @@ export const App: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [state.selectedVariable, state.selectedDepthIndex, state.selectedTimeIndex, state.selectedDatasetId, state.layers.velocityVectors.visible, depths, times]);
+  }, [state.selectedVariable, state.selectedDepthIndex, state.selectedTimeIndex, state.selectedDatasetId, state.layers.currents.visible, depths, times]);
 
   useEffect(() => {
     fetchCurrentSlice();
@@ -223,16 +288,127 @@ export const App: React.FC = () => {
     }
   };
 
-  const activeDepthObj = depths[state.selectedDepthIndex] || { depthMeters: 0, label: '0m', id: '0', zone: 'EPIPELAGIC' };
-  const activeTimeObj = times[state.selectedTimeIndex] || { isoString: '2026-08-20T00:00:00Z', label: '2026-08-20 00:00 UTC', epochMs: 0 };
-  const activeDataset = datasets.find((d) => d.id === state.selectedDatasetId) || {
-    id: 'incois-demo-hindcast-01',
-    title: 'INCOIS Indian Ocean Numerical Reanalysis',
-    isDemo: true
+  const handleSearchResult = (result: SearchResult) => {
+    if (result.lat !== undefined && result.lon !== undefined) {
+      probeCoordinate(result.lat, result.lon);
+      if (result.lat > 10 && result.lon < 75) {
+        viewerRef.current?.flyTo('ARABIAN_SEA');
+      } else if (result.lat > 10 && result.lon > 78) {
+        viewerRef.current?.flyTo('BAY_OF_BENGAL');
+      } else if (result.lat < 5) {
+        viewerRef.current?.flyTo('EQUATORIAL_PROFILE');
+      }
+    }
+    if (result.floatId) {
+      selectFloat(result.floatId);
+    }
+    if (result.variableKey) {
+      setState((prev) => ({ ...prev, selectedVariable: result.variableKey! }));
+    }
   };
 
+  // Phase 14: 3-Minute Jury Demo Flow Step Handler
+  const handleDemoStep = useCallback((step: DemoTourStep) => {
+    switch (step.id) {
+      case 1: // Start over Indian Ocean
+        viewerRef.current?.flyTo('ARABIAN_SEA');
+        setState((prev) => ({ ...prev, selectedVariable: 'temperature', selectedDepthIndex: 0 }));
+        break;
+      case 2: // Sea Surface Temperature
+        setState((prev) => ({ ...prev, selectedVariable: 'temperature', selectedDepthIndex: 0 }));
+        setActivePalette('Thermal');
+        break;
+      case 3: // Scientific legend and demo data status
+        // Data integrity banner is always visible
+        break;
+      case 4: // Move to 100m depth
+        const d100 = depths.findIndex((d) => d.depthMeters === 100);
+        if (d100 !== -1) {
+          setState((prev) => ({ ...prev, selectedDepthIndex: d100 }));
+        }
+        break;
+      case 5: // Play timeline
+        setState((prev) => ({ ...prev, isPlayingTime: true }));
+        break;
+      case 6: // Enable currents
+        setState((prev) => ({
+          ...prev,
+          isPlayingTime: false,
+          layers: { ...prev.layers, currents: { ...prev.layers.currents, visible: true } }
+        }));
+        break;
+      case 7: // Current particles animating
+        break;
+      case 8: // Enable Argo float network
+        setState((prev) => ({
+          ...prev,
+          layers: { ...prev.layers, argoFloats: { ...prev.layers.argoFloats, visible: true } }
+        }));
+        break;
+      case 9: // Select float & load profile
+        if (observations.length > 0) {
+          selectFloat(observations[0].id);
+        }
+        break;
+      case 10: // Show profile
+        // Telemetry inspector is open with active profile
+        setRightPanelOpen(true);
+        break;
+      case 11: // Model vs Observation comparison
+        triggerComparison();
+        break;
+      case 12: // Underwater mode
+        setActiveComparison(null);
+        viewerRef.current?.flyTo('EQUATORIAL_PROFILE');
+        break;
+      case 13: // Bathymetry / depth
+        setState((prev) => ({
+          ...prev,
+          layers: { ...prev.layers, bathymetryMesh: { ...prev.layers.bathymetryMesh, visible: true } }
+        }));
+        break;
+      case 14: // Probing coordinate
+        probeCoordinate(12.5, 66.2);
+        break;
+      case 15: // Summary
+        break;
+    }
+  }, [depths, observations, probeCoordinate]);
+
+  // Memoized derived values — these are safe to depend on primitive indices + array refs
+  const activeDepthObj = useMemo(
+    () => depths[state.selectedDepthIndex] || { depthMeters: 0, label: '0m', id: '0', zone: 'EPIPELAGIC' },
+    [depths, state.selectedDepthIndex]
+  );
+  const activeTimeObj = useMemo(
+    () => times[state.selectedTimeIndex] || { isoString: '2026-08-20T00:00:00Z', label: '2026-08-20 00:00 UTC', epochMs: 0 },
+    [times, state.selectedTimeIndex]
+  );
+  const activeDataset = useMemo(
+    () => datasets.find((d) => d.id === state.selectedDatasetId) || {
+      id: 'incois-demo-hindcast-01',
+      title: 'INCOIS Indian Ocean Numerical Reanalysis',
+      isDemo: true
+    },
+    [datasets, state.selectedDatasetId]
+  );
+
+  if (showEmbedDemo) {
+    return <EmbedExampleHost onBackToWorkstation={() => setShowEmbedDemo(false)} />;
+  }
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', background: 'var(--bg-deep)', overflow: 'hidden' }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100vh',
+        width: '100vw',
+        background: 'var(--bg-deep)',
+        overflow: 'hidden',
+        filter: highContrast ? 'contrast(1.2) brightness(1.05)' : 'none'
+      }}
+    >
       
       {/* Header Bar */}
       <Header
@@ -241,6 +417,13 @@ export const App: React.FC = () => {
         isLive={false}
         isLoading={isLoading}
         onRefresh={fetchCurrentSlice}
+        onOpenProvenance={() => setState((prev) => ({ ...prev, isProvenanceOpen: true, provenanceLayerId: null }))}
+        onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenShare={() => setIsShareOpen(true)}
+        onOpenExport={() => setIsExportOpen(true)}
+        onOpenAccessibility={() => setIsA11yOpen(true)}
+        onOpenEmbedDemo={() => setShowEmbedDemo(true)}
+        onOpenDemoTour={() => setIsDemoTourOpen(true)}
       />
 
       {/* Error Notification Banner if any */}
@@ -348,6 +531,7 @@ export const App: React.FC = () => {
               {/* 4. Visual Layer Manager */}
               <LayerManager
                 layers={state.layers}
+                activeVariable={state.selectedVariable}
                 onToggleLayer={(id) => setState((prev) => ({
                   ...prev,
                   layers: {
@@ -362,6 +546,8 @@ export const App: React.FC = () => {
                     [id]: { ...prev.layers[id as keyof typeof prev.layers], opacity }
                   }
                 }))}
+                onSelectVariable={(v) => setState((prev) => ({ ...prev, selectedVariable: v }))}
+                onOpenProvenance={(layerId) => setState((prev) => ({ ...prev, isProvenanceOpen: true, provenanceLayerId: layerId || null }))}
               />
             </>
           )}
@@ -370,26 +556,60 @@ export const App: React.FC = () => {
         {/* CENTER: 3D Visualization Area + HUD Overlays */}
         <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           
-          {/* Central 3D Ocean Canvas Viewport */}
-          <OceanViewer
-            dataset={state.selectedDatasetId}
-            variable={state.selectedVariable}
-            depth={activeDepthObj.depthMeters}
-            time={activeTimeObj.isoString}
-            showCurrents={state.layers.velocityVectors.visible}
-            showArgo={state.layers.argoFloats.visible}
-            showBathymetry={state.layers.bathymetryMesh?.visible ?? false}
-            slice={activeSlice}
-            velocityU={velocityU}
-            velocityV={velocityV}
-            observations={observations}
-            selectedFloatId={state.selectedObservationId}
-            track={activeTrack}
-            colormap={activePalette}
-            reverseColor={isReversed}
-            onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
-            onSelectFloat={selectFloat}
-          />
+          {/* Central Viewport: 3D Ocean or 2D Cartesian Fallback, wrapped in ErrorBoundary */}
+          <div style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
+            {is2DFallback ? (
+              <Map2DFallback
+                slice={activeSlice}
+                variable={state.selectedVariable}
+                depthMeters={activeDepthObj.depthMeters}
+                timeIso={activeTimeObj.isoString}
+                palette={activePalette}
+                isReversed={isReversed}
+                observations={observations}
+                selectedFloatId={state.selectedObservationId}
+                onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
+                onSelectFloat={selectFloat}
+              />
+            ) : (
+              <ViewportErrorBoundary
+                on2DFallback={() => setIs2DFallback(true)}
+                onError={(err) => setErrorMessage(`3D viewport error: ${err.message}`)}
+              >
+                <OceanViewer
+                  ref={viewerRef}
+                  dataset={state.selectedDatasetId}
+                  variable={state.selectedVariable}
+                  depth={activeDepthObj.depthMeters}
+                  time={activeTimeObj.isoString}
+                  showCurrents={state.layers.currents.visible}
+                  showArgo={state.layers.argoFloats.visible}
+                  showBathymetry={state.layers.bathymetryMesh.visible}
+                  layers={state.layers}
+                  slice={activeSlice}
+                  velocityU={velocityU}
+                  velocityV={velocityV}
+                  observations={observations}
+                  selectedFloatId={state.selectedObservationId}
+                  track={activeTrack}
+                  colormap={activePalette}
+                  reverseColor={isReversed}
+                  onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
+                  onSelectFloat={selectFloat}
+                />
+              </ViewportErrorBoundary>
+            )}
+
+            {/* Loading Overlay: shown during initial bootstrap only */}
+            <LoadingOverlay
+              isVisible={isLoading && !activeSlice}
+              message={
+                depths.length === 0
+                  ? 'Connecting to INCOIS Data Engine...'
+                  : 'Loading scientific field slice...'
+              }
+            />
+          </div>
 
           {/* Floating Bottom Overlays: Scientific Colorbar & Timeline */}
           <div style={{
@@ -466,17 +686,19 @@ export const App: React.FC = () => {
           </div>
 
           {rightPanelOpen && (
-            <TelemetryInspector
-              selectedLocation={state.probedLocation}
-              datasetId={state.selectedDatasetId}
-              datasetName={activeDataset.title}
-              observations={observations}
-              selectedFloatId={state.selectedObservationId}
-              activeProfile={activeProfile}
-              onSelectFloat={selectFloat}
-              onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
-              onTriggerComparison={triggerComparison}
-            />
+            <ErrorBoundary context="Telemetry Inspector">
+              <TelemetryInspector
+                selectedLocation={state.probedLocation}
+                datasetId={state.selectedDatasetId}
+                datasetName={activeDataset.title}
+                observations={observations}
+                selectedFloatId={state.selectedObservationId}
+                activeProfile={activeProfile}
+                onSelectFloat={selectFloat}
+                onProbeCoordinate={(lat, lon) => probeCoordinate(lat, lon)}
+                onTriggerComparison={triggerComparison}
+              />
+            </ErrorBoundary>
           )}
         </aside>
 
@@ -487,6 +709,64 @@ export const App: React.FC = () => {
         <ComparisonPanel
           comparison={activeComparison}
           onClose={() => setActiveComparison(null)}
+        />
+      )}
+
+      {/* Scientific Trust & Data Provenance Drawer (Phase 10) */}
+      <ProvenanceDrawer
+        isOpen={state.isProvenanceOpen}
+        onClose={() => setState((prev) => ({ ...prev, isProvenanceOpen: false, provenanceLayerId: null }))}
+        dataset={activeDataset as any}
+        activeVariable={state.selectedVariable}
+        activeDepthMeters={activeDepthObj.depthMeters}
+        activeTimeIso={activeTimeObj.isoString}
+        focusedLayerId={state.provenanceLayerId}
+        serverMetadata={serverMetadata}
+      />
+
+      {/* Phase 11: Deterministic Search Modal */}
+      <SearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        observations={observations}
+        onSelectResult={handleSearchResult}
+      />
+
+      {/* Phase 11: Share Visualization State Modal */}
+      <ShareModal
+        isOpen={isShareOpen}
+        onClose={() => setIsShareOpen(false)}
+        state={state}
+        activeDepthMeters={activeDepthObj.depthMeters}
+        activeTimeIso={activeTimeObj.isoString}
+      />
+
+      {/* Phase 11: Export Data & Visuals Modal */}
+      <ExportModal
+        isOpen={isExportOpen}
+        onClose={() => setIsExportOpen(false)}
+        activeProfile={activeProfile}
+        activeComparison={activeComparison}
+        activeSlice={activeSlice}
+      />
+
+      {/* Phase 11: Accessibility & Visual Options Modal */}
+      <AccessibilityModal
+        isOpen={isA11yOpen}
+        onClose={() => setIsA11yOpen(false)}
+        highContrast={highContrast}
+        onToggleHighContrast={() => setHighContrast(!highContrast)}
+        activePalette={activePalette}
+        onSelectPalette={(p) => setActivePalette(p)}
+        is2DFallback={is2DFallback}
+        onToggle2DFallback={() => setIs2DFallback(!is2DFallback)}
+      />
+
+      {/* Phase 14: Guided 3-Minute Jury Demo Flow Overlay */}
+      {isDemoTourOpen && (
+        <DemoTourOverlay
+          onClose={() => setIsDemoTourOpen(false)}
+          onStep={handleDemoStep}
         />
       )}
     </div>
