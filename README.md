@@ -211,3 +211,52 @@ The tour steps through:
 ## 📄 License
 
 MIT License. Designed for INCOIS Ocean Digital Twin operations and research.
+
+# How to Run
+
+## Frontend (FE)
+
+Navigate to the frontend directory:
+
+```powershell
+cd frontend
+```
+
+If dependencies need to be reinstalled, remove the existing `node_modules` and lock file:
+
+```powershell
+Remove-Item -Recurse -Force node_modules
+Remove-Item -Force package-lock.json
+```
+
+Install dependencies:
+
+```powershell
+npm install
+```
+
+Start the frontend development server:
+
+```powershell
+npm run dev --workspace=oceanxplorer-frontend
+```
+
+## Backend (BE)
+
+Navigate to the backend directory:
+
+```powershell
+cd backend
+```
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Start the backend development server:
+
+```bash
+npm run dev
+```
